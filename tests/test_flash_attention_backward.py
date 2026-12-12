@@ -1700,3 +1700,58 @@ def test_sdpa_flash_backward_fused_v(seq_len, causal, caplog):
         torch.testing.assert_close(
             actual.cpu().float(), expected, atol=0.005, rtol=0.005
         )
+
+
+@pytest.mark.scaled_dot_product_cudnn_attention
+@pytest.mark.scaled_dot_product_cudnn_attention_backward
+@pytest.mark.skipif(flag_gems.vendor_name != "nvidia", reason="CUDA cuDNN dispatch")
+@pytest.mark.parametrize(
+    "shape, causal", [((1, 1, 16, 64), True), ((2, 4, 64, 64), False)]
+)
+def test_sdpa_cudnn_dense_saved_state(shape, causal, caplog):
+    generator = torch.Generator().manual_seed(42)
+
+    def make():
+        return torch.randn(shape, generator=generator).to(
+            flag_gems.device, torch.float16
+        )
+
+    inputs = make(), make(), make()
+    grad = make()
+    ref_inputs = [t.cpu().float().requires_grad_() for t in inputs]
+    ref = torch.nn.functional.scaled_dot_product_attention(
+        *ref_inputs, is_causal=causal
+    )
+    ref_grads = torch.autograd.grad(ref, ref_inputs, grad.cpu().float())
+    q, k, _ = ref_inputs
+    scores = q @ k.transpose(-1, -2) / math.sqrt(q.size(-1))
+    if causal:
+        scores = scores.masked_fill(
+            torch.ones_like(scores, dtype=torch.bool).triu(1), -torch.inf
+        )
+    ref_lse = scores.logsumexp(dim=-1)
+
+    forward = flag_gems._scaled_dot_product_cudnn_attention
+    with caplog.at_level("DEBUG", logger=utils.gems_log_logger(forward)):
+        out, lse, cq, ck, mq, mk, seed, offset, _ = forward(*inputs, is_causal=causal)
+    assert (
+        f"{utils.gems_log_prefix(forward)} _SCALED_DOT_PRODUCT_CUDNN_ATTENTION"
+        in caplog.text
+    )
+    assert cq.numel() == ck.numel() == 0
+    torch.testing.assert_close(lse.cpu(), ref_lse, atol=1e-5, rtol=1e-5)
+
+    backward = flag_gems.scaled_dot_product_cudnn_attention_backward
+    with caplog.at_level("DEBUG", logger=utils.gems_log_logger(backward)):
+        grads = backward(
+            grad, *inputs, out, lse, seed, offset, None, cq, ck, mq, mk, 0.0, causal
+        )
+    assert (
+        f"{utils.gems_log_prefix(backward)} SCALED_DOT_PRODUCT_CUDNN_ATTENTION_BACKWARD"
+        in caplog.text
+    )
+    assert len(grads) == 3
+    for actual, expected in zip((out, *grads), (ref, *ref_grads)):
+        torch.testing.assert_close(
+            actual.cpu().float(), expected, atol=0.005, rtol=0.005
+        )

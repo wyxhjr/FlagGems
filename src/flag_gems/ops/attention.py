@@ -216,6 +216,7 @@ def _attn_fwd(
     STAGE: tl.constexpr,
     HAS_ATTN_MASK: tl.constexpr,
     PRE_LOAD_V: tl.constexpr,
+    NATURAL_LSE: tl.constexpr,
 ):
     tl.static_assert(BLOCK_N <= HEAD_DIM)
     start_m = tl.program_id(0)
@@ -356,6 +357,9 @@ def _attn_fwd(
         )
     # epilogue
     m_i += tl.math.log2(l_i)
+    # The legacy dQ/dK kernels use log2, while cuDNN backward expects ln.
+    if NATURAL_LSE:
+        m_i *= 0.6931471805599453
     acc = acc / l_i[:, None]
     m_ptrs = M + off_hz * Q_CTX + offs_m
     tl.store(m_ptrs, m_i, mask=q_load_mask)
@@ -888,6 +892,8 @@ def scaled_dot_product_attention_forward(
     is_causal=False,
     scale=None,
     enable_gqa=False,
+    *,
+    return_natural_lse=False,
 ):
     logger.debug("GEMS SCALED_DOT_PRODUCT_ATTENTION_FORWARD")
     # shape constraints
@@ -994,6 +1000,7 @@ def scaled_dot_product_attention_forward(
             HEAD_DIM_ACTUAL=HEAD_DIM_ACTUAL,  #
             STAGE=stage,  #
             HAS_ATTN_MASK=HAS_ATTN_MASK,  #
+            NATURAL_LSE=return_natural_lse,
         )
     return o, M
 

@@ -70,10 +70,9 @@ def _scaled_dot_product_cudnn_attention(
         is_causal=is_causal,
         scale=scale,
         enable_gqa=False,
+        return_natural_lse=compute_log_sumexp,
     )
 
-    # Compute logsumexp from M if needed
-    # M is already the log-sum-exp values from the attention computation
     if compute_log_sumexp:
         # M has shape (batch, num_heads, seq_len_q)
         logsumexp = M

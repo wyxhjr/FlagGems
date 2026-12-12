@@ -2458,7 +2458,13 @@ def scaled_dot_product_cudnn_attention_backward(
 
     is_dropout = dropout_p > 0.0
     rng_tuple = _parse_philox(philox_seed, philox_offset) if is_dropout else None
-    use_varlen = (cum_seq_q is not None) and (cum_seq_k is not None)
+    # Dense cuDNN returns empty tensors for both cumulative lengths.
+    use_varlen = (
+        cum_seq_q is not None
+        and cum_seq_k is not None
+        and cum_seq_q.numel() > 0
+        and cum_seq_k.numel() > 0
+    )
 
     dQ_bshd, dK_bshd, dV_bshd, dBias = flash_attn_backward(
         grad_out_bshd,
